@@ -26,6 +26,8 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 ./dev.sh verify
 
 Commands for smoke testing, CT2 comparison, runtime wheel construction, and guarded export are intentionally reserved for the later stages in the execution plan.
 
+The implemented and locally exercised scope currently ends at stage six: offline structural verification. Stages seven through ten are deliberately not run as part of this checkpoint.
+
 ## Local output
 
 The stage-six artifact is written to:

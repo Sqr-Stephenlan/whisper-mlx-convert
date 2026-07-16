@@ -67,7 +67,7 @@ case "$command" in
     run_python scripts/build_manifest.py
     ;;
   verify)
-    run_python scripts/verify_structure.py
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 run_python scripts/verify_structure.py
     ;;
   smoke)
     future_stage smoke

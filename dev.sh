@@ -90,7 +90,11 @@ case "$command" in
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 run_python scripts/test_runtime_wheel.py
     ;;
   export)
-    future_stage export
+    if [[ $# -ne 1 ]]; then
+      echo "Usage: ./dev.sh export <AI-translate-root>" >&2
+      exit 2
+    fi
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 run_python scripts/export_to_main.py "$1"
     ;;
   all)
     future_stage all

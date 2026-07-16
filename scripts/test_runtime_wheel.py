@@ -5,7 +5,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import textwrap
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +26,7 @@ TEST_ROOT = locked_path("build/runtime-wheel-test")
 TEST_VENV = TEST_ROOT / ".venv"
 DEFAULT_AUDIO = ROOT / "test-audio/stage7-90s.mp3"
 WHEEL_PATH = locked_path(f"dist/{WHEEL_NAME}")
+TARGET_PYTHON = os.environ.get("RUNTIME_TEST_PYTHON", LOCK["runtime"]["target_python"])
 
 
 def run(
@@ -34,11 +34,12 @@ def run(
     *,
     environment: dict[str, str] | None = None,
     capture: bool = False,
+    cwd: Path = ROOT,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         command,
         check=True,
-        cwd=ROOT,
+        cwd=cwd,
         env=environment,
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
@@ -58,7 +59,10 @@ def main() -> int:
         shutil.rmtree(TEST_ROOT)
     TEST_ROOT.mkdir(parents=True)
 
-    run([str(UV), "venv", "--python", sys.executable, "--seed", str(TEST_VENV)])
+    run(
+        [str(UV), "venv", "--python", TARGET_PYTHON, "--seed", str(TEST_VENV)],
+        cwd=TEST_ROOT,
+    )
     test_python = TEST_VENV / "bin/python"
     run(
         [
@@ -78,6 +82,19 @@ def main() -> int:
         [str(test_python), "-m", "pip", "list", "--format=json"],
         capture=True,
     )
+    python_version = run(
+        [
+            str(test_python),
+            "-c",
+            "import platform; print(platform.python_version())",
+        ],
+        capture=True,
+    ).stdout.strip()
+    if not python_version.startswith(f"{LOCK['runtime']['target_python']}."):
+        raise RuntimeError(
+            f"Clean runtime Python is {python_version}, "
+            f"expected {LOCK['runtime']['target_python']}.x"
+        )
 
     model_path = locked_path(LOCK["output"]["local_dir"])
     runtime_probe = textwrap.dedent(
@@ -175,6 +192,7 @@ def main() -> int:
         "verified_at_utc": now.isoformat(),
         "wheel": wheel_inspection,
         "clean_environment": {
+            "python_version": python_version,
             "pip_check": pip_check.stdout.strip(),
             "installed_packages": installed_packages,
             "torch_installed": False,

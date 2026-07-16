@@ -26,11 +26,10 @@ HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 ./dev.sh verify
 ./dev.sh compare test-audio/stage7-90s.mp3 test-audio/stage7-90s.srt
 ./dev.sh build-runtime
 ./dev.sh test-runtime
+./dev.sh export '/Users/stephenlan/Documents/AI translate'
 ```
 
-The guarded export command is intentionally reserved for the final delivery stage.
-
-The implemented smoke command performs the stage-seven local MLX GPU inference in strict offline mode and writes an ignored `smoke-result.json` report. The pinned `mlx_whisper` 0.4.3 raises `NotImplementedError` for every non-null `beam_size`; the requested width-one beam is therefore recorded and executed with the equivalent single-group greedy decoder by omitting that unsupported option. The stage-eight compare command aligns a CT2 SRT reference with the matching smoke report and writes an ignored `ct2-comparison.md` for human acceptance. Stage nine builds a pure-Python runtime wheel from the verified upstream checkout and tests it in a clean temporary environment without PyTorch. Stage ten requires separate confirmation before export.
+The implemented smoke command performs the stage-seven local MLX GPU inference in strict offline mode and writes an ignored `smoke-result.json` report. The pinned `mlx_whisper` 0.4.3 raises `NotImplementedError` for every non-null `beam_size`; the requested width-one beam is therefore recorded and executed with the equivalent single-group greedy decoder by omitting that unsupported option. The stage-eight compare command aligns a CT2 SRT reference with the matching smoke report and writes an ignored `ct2-comparison.md` for human acceptance. Stage nine builds a pure-Python runtime wheel from the verified upstream checkout and tests it in clean Python 3.10 without PyTorch. Stage ten exports only the verified FP16 artifact to the exact ignored main-project model directory; it refuses non-empty destinations and records an ignored export report.
 
 ## Local output
 

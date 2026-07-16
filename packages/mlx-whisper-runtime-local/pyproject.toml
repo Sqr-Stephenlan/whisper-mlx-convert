@@ -3,7 +3,7 @@ name = "mlx-whisper-runtime-local"
 version = "0.4.3+runtime.1"
 description = "Locally packaged, PyTorch-free MLX Whisper runtime"
 readme = "README.md"
-requires-python = ">=3.11,<3.12"
+requires-python = ">=3.10,<3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [

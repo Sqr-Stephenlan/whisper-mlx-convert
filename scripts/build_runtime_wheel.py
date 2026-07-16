@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+from packaging.specifiers import SpecifierSet
+
 from common import ROOT, atomic_write_text, load_json, locked_path, sha256_file
 from convert_fp16 import verify_converter
 
@@ -38,6 +40,7 @@ RUNTIME_ASSETS = (
 RUNTIME_DISTRIBUTION = "mlx-whisper-runtime-local"
 RUNTIME_VERSION = "0.4.3+runtime.1"
 WHEEL_NAME = "mlx_whisper_runtime_local-0.4.3+runtime.1-py3-none-any.whl"
+RUNTIME_PYTHON_REQUIRES = ">=3.10,<3.12"
 REQUIRED_DEPENDENCIES = {
     "huggingface-hub",
     "mlx",
@@ -157,6 +160,11 @@ def inspect_wheel(wheel_path: Path) -> dict[str, Any]:
             raise ValueError(f"Unexpected distribution name: {metadata.get('Name')}")
         if metadata.get("Version") != RUNTIME_VERSION:
             raise ValueError(f"Unexpected distribution version: {metadata.get('Version')}")
+        requires_python = metadata.get("Requires-Python")
+        if requires_python is None or SpecifierSet(requires_python) != SpecifierSet(
+            RUNTIME_PYTHON_REQUIRES
+        ):
+            raise ValueError(f"Unexpected Python requirement: {requires_python}")
 
         requirements = metadata.get_all("Requires-Dist") or []
         dependency_names = {normalize_dependency(value) for value in requirements}
@@ -178,6 +186,7 @@ def inspect_wheel(wheel_path: Path) -> dict[str, Any]:
         "file_count": len(names),
         "distribution": RUNTIME_DISTRIBUTION,
         "version": RUNTIME_VERSION,
+        "requires_python": RUNTIME_PYTHON_REQUIRES,
         "dependencies": sorted(dependency_names),
         "required_modules": list(RUNTIME_MODULES),
         "required_assets": list(RUNTIME_ASSETS),

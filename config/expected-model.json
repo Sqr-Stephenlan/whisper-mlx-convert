@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "source_parameter_count": 1609692160,
   "required_source_files": [
     "model.safetensors",
     "config.json",
@@ -38,4 +39,3 @@
     "n_mels": 80
   }
 }
-

@@ -6,6 +6,8 @@ UV="${UV:-/opt/homebrew/bin/uv}"
 VENV="$ROOT/.venv"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$ROOT/build/uv-cache}"
 export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$ROOT/build/python}"
+export HF_HOME="${HF_HOME:-$ROOT/build/huggingface}"
+export HF_XET_CACHE="${HF_XET_CACHE:-$HF_HOME/xet}"
 
 ensure_uv() {
   if [[ ! -x "$UV" ]]; then

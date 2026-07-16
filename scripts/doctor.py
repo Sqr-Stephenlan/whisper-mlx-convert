@@ -35,7 +35,9 @@ def main() -> int:
     for module_name in ("huggingface_hub", "mlx", "safetensors", "torch", "tqdm"):
         try:
             module = importlib.import_module(module_name)
-            version = getattr(module, "__version__", None) or importlib.metadata.version(module_name)
+            version = getattr(module, "__version__", None) or importlib.metadata.version(
+                module_name
+            )
             checks.append((f"import:{module_name}", True, str(version)))
         except Exception as exc:  # noqa: BLE001 - doctor must report any import failure
             checks.append((f"import:{module_name}", False, repr(exc)))

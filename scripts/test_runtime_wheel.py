@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from build_runtime_wheel import (
+    RUNTIME_DISTRIBUTION,
+    RUNTIME_VERSION,
+    WHEEL_NAME,
+    inspect_wheel,
+)
+from common import ROOT, atomic_write_json, load_json, locked_path, sha256_file
+from verify_structure import verify_structure
+
+
+LOCK = load_json(ROOT / "config/source-lock.json")
+UV = Path(os.environ.get("UV", "/opt/homebrew/bin/uv"))
+TEST_ROOT = locked_path("build/runtime-wheel-test")
+TEST_VENV = TEST_ROOT / ".venv"
+DEFAULT_AUDIO = ROOT / "test-audio/stage7-90s.mp3"
+WHEEL_PATH = locked_path(f"dist/{WHEEL_NAME}")
+
+
+def run(
+    command: list[str],
+    *,
+    environment: dict[str, str] | None = None,
+    capture: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        check=True,
+        cwd=ROOT,
+        env=environment,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None,
+        text=True,
+    )
+
+
+def main() -> int:
+    verify_structure()
+    wheel_inspection = inspect_wheel(WHEEL_PATH)
+    if not DEFAULT_AUDIO.is_file():
+        raise FileNotFoundError(f"Missing stage-seven test audio: {DEFAULT_AUDIO}")
+    if not UV.is_file():
+        raise FileNotFoundError(f"uv is required at {UV}")
+
+    if TEST_ROOT.exists():
+        shutil.rmtree(TEST_ROOT)
+    TEST_ROOT.mkdir(parents=True)
+
+    run([str(UV), "venv", "--python", sys.executable, "--seed", str(TEST_VENV)])
+    test_python = TEST_VENV / "bin/python"
+    run(
+        [
+            str(UV),
+            "pip",
+            "install",
+            "--python",
+            str(test_python),
+            str(WHEEL_PATH),
+        ]
+    )
+    pip_check = run(
+        [str(test_python), "-m", "pip", "check"],
+        capture=True,
+    )
+    package_list = run(
+        [str(test_python), "-m", "pip", "list", "--format=json"],
+        capture=True,
+    )
+
+    model_path = locked_path(LOCK["output"]["local_dir"])
+    runtime_probe = textwrap.dedent(
+        """
+        import hashlib
+        import importlib.metadata
+        import importlib.util
+        import json
+        import sys
+        import time
+
+        import mlx.core as mx
+        import mlx_whisper
+
+        audio_path, model_path, distribution, runtime_version = sys.argv[1:]
+        if importlib.util.find_spec("torch") is not None:
+            raise RuntimeError("torch is installed in the clean runtime environment")
+        if importlib.metadata.version(distribution) != runtime_version:
+            raise RuntimeError("runtime distribution version mismatch")
+        if mlx_whisper.__runtime_version__ != runtime_version:
+            raise RuntimeError("runtime module provenance version mismatch")
+        if mlx_whisper.__upstream_revision__ != "796f5b53cab69a3d48a44233ce21aae889e94a08":
+            raise RuntimeError("runtime module upstream revision mismatch")
+        device = str(mx.default_device())
+        if "gpu" not in device.lower():
+            raise RuntimeError(f"MLX default device is not GPU: {device}")
+
+        started = time.perf_counter()
+        result = mlx_whisper.transcribe(
+            audio_path,
+            path_or_hf_repo=model_path,
+            language="ja",
+            task="translate",
+            condition_on_previous_text=False,
+            word_timestamps=False,
+            verbose=None,
+        )
+        elapsed = time.perf_counter() - started
+        text = str(result.get("text", "")).strip()
+        segments = result.get("segments", [])
+        if not text or not segments:
+            raise RuntimeError("clean runtime inference returned empty output")
+        peak_memory = getattr(mx, "get_peak_memory", lambda: None)()
+        print(json.dumps({
+            "distribution_version": importlib.metadata.version(distribution),
+            "upstream_version": mlx_whisper.__version__,
+            "runtime_version": mlx_whisper.__runtime_version__,
+            "upstream_repository": mlx_whisper.__upstream_repository__,
+            "upstream_revision": mlx_whisper.__upstream_revision__,
+            "torch_installed": importlib.util.find_spec("torch") is not None,
+            "device": device,
+            "elapsed_seconds": elapsed,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "text_characters": len(text),
+            "segment_count": len(segments),
+            "language": result.get("language"),
+            "peak_memory_bytes": int(peak_memory) if peak_memory is not None else None,
+        }, ensure_ascii=False))
+        """
+    )
+    environment = os.environ.copy()
+    environment["HF_HUB_OFFLINE"] = "1"
+    environment["TRANSFORMERS_OFFLINE"] = "1"
+    probe = run(
+        [
+            str(test_python),
+            "-c",
+            runtime_probe,
+            str(DEFAULT_AUDIO),
+            str(model_path),
+            RUNTIME_DISTRIBUTION,
+            RUNTIME_VERSION,
+        ],
+        environment=environment,
+        capture=True,
+    )
+    runtime_result = json.loads(probe.stdout.strip().splitlines()[-1])
+    installed_packages = json.loads(package_list.stdout)
+    installed_names = {
+        str(package["name"]).lower().replace("_", "-") for package in installed_packages
+    }
+    if "torch" in installed_names or runtime_result["torch_installed"]:
+        raise RuntimeError("PyTorch entered the clean runtime environment")
+
+    now = datetime.now(UTC)
+    report_directory = locked_path(
+        "reports/"
+        f"{now.date().isoformat()}-"
+        f"{LOCK['source']['revision'][:8]}-"
+        f"{LOCK['converter']['revision'][:8]}"
+    )
+    report: dict[str, Any] = {
+        "schema_version": 1,
+        "result": "pass",
+        "verified_at_utc": now.isoformat(),
+        "wheel": wheel_inspection,
+        "clean_environment": {
+            "pip_check": pip_check.stdout.strip(),
+            "installed_packages": installed_packages,
+            "torch_installed": False,
+        },
+        "inference": {
+            **runtime_result,
+            "offline": True,
+            "audio": DEFAULT_AUDIO.relative_to(ROOT).as_posix(),
+            "audio_sha256": sha256_file(DEFAULT_AUDIO),
+            "model_artifact": LOCK["output"]["artifact"],
+        },
+    }
+    report_path = report_directory / "runtime-wheel-verification.json"
+    atomic_write_json(report_path, report)
+
+    print("Clean runtime wheel verification: PASS")
+    print(f"pip check: {pip_check.stdout.strip()}")
+    print("torch installed: false")
+    print(f"device: {runtime_result['device']}")
+    print(
+        "inference: "
+        f"{runtime_result['segment_count']} segments in "
+        f"{runtime_result['elapsed_seconds']:.2f}s"
+    )
+    print(f"Report: {report_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

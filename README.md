@@ -24,11 +24,13 @@ The authoritative workflow is [MLX_MODEL_CONVERSION_EXECUTION_PLAN.md](MLX_MODEL
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 ./dev.sh verify
 ./dev.sh smoke test-audio/stage7-90s.mp3
 ./dev.sh compare test-audio/stage7-90s.mp3 test-audio/stage7-90s.srt
+./dev.sh build-runtime
+./dev.sh test-runtime
 ```
 
-Commands for runtime wheel construction and guarded export are intentionally reserved for the later stages in the execution plan.
+The guarded export command is intentionally reserved for the final delivery stage.
 
-The implemented smoke command performs the stage-seven local MLX GPU inference in strict offline mode and writes an ignored `smoke-result.json` report. The pinned `mlx_whisper` 0.4.3 raises `NotImplementedError` for every non-null `beam_size`; the requested width-one beam is therefore recorded and executed with the equivalent single-group greedy decoder by omitting that unsupported option. The stage-eight compare command aligns a CT2 SRT reference with the matching smoke report and writes an ignored `ct2-comparison.md` for human acceptance. Stages nine and ten require separate confirmation before execution.
+The implemented smoke command performs the stage-seven local MLX GPU inference in strict offline mode and writes an ignored `smoke-result.json` report. The pinned `mlx_whisper` 0.4.3 raises `NotImplementedError` for every non-null `beam_size`; the requested width-one beam is therefore recorded and executed with the equivalent single-group greedy decoder by omitting that unsupported option. The stage-eight compare command aligns a CT2 SRT reference with the matching smoke report and writes an ignored `ct2-comparison.md` for human acceptance. Stage nine builds a pure-Python runtime wheel from the verified upstream checkout and tests it in a clean temporary environment without PyTorch. Stage ten requires separate confirmation before export.
 
 ## Local output
 

@@ -84,10 +84,10 @@ case "$command" in
     run_python scripts/compare_with_ct2.py "$1" "$2"
     ;;
   build-runtime)
-    future_stage build-runtime
+    run_python scripts/build_runtime_wheel.py
     ;;
   test-runtime)
-    future_stage test-runtime
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 run_python scripts/test_runtime_wheel.py
     ;;
   export)
     future_stage export

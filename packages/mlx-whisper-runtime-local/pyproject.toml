@@ -2,7 +2,10 @@
 name = "mlx-whisper-runtime-local"
 version = "0.4.3+runtime.1"
 description = "Locally packaged, PyTorch-free MLX Whisper runtime"
+readme = "README.md"
 requires-python = ">=3.11,<3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
   "huggingface-hub",
   "mlx==0.32.0",
@@ -14,7 +17,21 @@ dependencies = [
   "tqdm",
 ]
 
+[project.urls]
+Source = "https://github.com/ml-explore/mlx-examples/tree/796f5b53cab69a3d48a44233ce21aae889e94a08/whisper"
+
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/mlx_whisper"]
+
+[tool.hatch.build]
+exclude = [
+  "**/__pycache__/**",
+  "**/*.pyc",
+  "src/mlx_whisper/torch_whisper.py",
+  "src/mlx_whisper/assets/ls_test.flac",
+  "src/mlx_whisper/assets/download_alice.sh",
+]

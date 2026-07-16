@@ -7,8 +7,12 @@ requires-python = ">=3.11,<3.12"
 dependencies = [
   "huggingface-hub>=0.35,<2",
   "mlx==0.32.0",
+  "more-itertools>=10,<11",
+  "numba>=0.61,<1",
   "numpy>=2,<3",
   "safetensors>=0.6,<1",
+  "scipy>=1.15,<2",
+  "tiktoken>=0.11,<1",
   "torch>=2.8,<3",
   "tqdm>=4.67,<5",
 ]

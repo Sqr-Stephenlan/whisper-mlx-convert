@@ -36,3 +36,6 @@ artifacts/chickenrice-large-v2-translate-zh/fp16/
 
 It contains `model.safetensors`, `config.json`, `conversion-manifest.json`, and source metadata. None of these files are committed.
 
+## Upstream license
+
+The pinned converter source is MIT licensed. Its license text is preserved in `LICENSES/MLX_EXAMPLES_MIT.txt`; the ignored upstream clone remains the authoritative source used by the conversion command.

@@ -22,11 +22,12 @@ The authoritative workflow is [MLX_MODEL_CONVERSION_EXECUTION_PLAN.md](MLX_MODEL
 ./dev.sh download
 ./dev.sh convert
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 ./dev.sh verify
+./dev.sh smoke test-audio/stage7-90s.mp3
 ```
 
-Commands for smoke testing, CT2 comparison, runtime wheel construction, and guarded export are intentionally reserved for the later stages in the execution plan.
+Commands for CT2 comparison, runtime wheel construction, and guarded export are intentionally reserved for the later stages in the execution plan.
 
-The implemented and locally exercised scope currently ends at stage six: offline structural verification. Stages seven through ten are deliberately not run as part of this checkpoint.
+The implemented smoke command performs the stage-seven local MLX GPU inference in strict offline mode and writes an ignored `smoke-result.json` report. The pinned `mlx_whisper` 0.4.3 raises `NotImplementedError` for every non-null `beam_size`; the requested width-one beam is therefore recorded and executed with the equivalent single-group greedy decoder by omitting that unsupported option. Stages eight through ten require a separate confirmation before execution.
 
 ## Local output
 

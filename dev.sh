@@ -70,7 +70,11 @@ case "$command" in
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 run_python scripts/verify_structure.py
     ;;
   smoke)
-    future_stage smoke
+    if [[ $# -ne 1 ]]; then
+      echo "Usage: ./dev.sh smoke <audio-path>" >&2
+      exit 2
+    fi
+    HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 run_python scripts/smoke_transcribe.py "$1"
     ;;
   compare)
     future_stage compare

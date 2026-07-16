@@ -77,7 +77,11 @@ case "$command" in
     HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 run_python scripts/smoke_transcribe.py "$1"
     ;;
   compare)
-    future_stage compare
+    if [[ $# -ne 2 ]]; then
+      echo "Usage: ./dev.sh compare <audio-path> <ct2-srt>" >&2
+      exit 2
+    fi
+    run_python scripts/compare_with_ct2.py "$1" "$2"
     ;;
   build-runtime)
     future_stage build-runtime

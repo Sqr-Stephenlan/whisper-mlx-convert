@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "source": {
+    "repo_id": "chickenrice0721/whisper-large-v2-translate-zh-v0.2-st",
+    "revision": "cc6f01704d188c6ed2d1ab84b83734f964c9a45a",
+    "local_dir": "hf-source/chickenrice-translate"
+  },
+  "converter": {
+    "repo": "ml-explore/mlx-examples",
+    "url": "https://github.com/ml-explore/mlx-examples.git",
+    "revision": "796f5b53cab69a3d48a44233ce21aae889e94a08",
+    "local_dir": "upstream/mlx-examples",
+    "entrypoint": "whisper/convert.py"
+  },
+  "output": {
+    "artifact": "chickenrice-large-v2-translate-zh-fp16",
+    "local_dir": "artifacts/chickenrice-large-v2-translate-zh/fp16",
+    "dtype": "float16",
+    "quantization": null
+  },
+  "runtime": {
+    "mlx_whisper_version": "0.4.3",
+    "mlx_version": "0.32.0",
+    "python": "3.11",
+    "platform": "arm64"
+  },
+  "task": {
+    "language": "ja",
+    "task": "translate",
+    "no_timestamps_token_id": 50363
+  }
+}
+

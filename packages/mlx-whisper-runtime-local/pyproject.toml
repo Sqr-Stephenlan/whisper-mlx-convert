@@ -1,0 +1,20 @@
+[project]
+name = "mlx-whisper-runtime-local"
+version = "0.4.3+runtime.1"
+description = "Locally packaged, PyTorch-free MLX Whisper runtime"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "huggingface-hub",
+  "mlx==0.32.0",
+  "more-itertools",
+  "numba",
+  "numpy",
+  "scipy",
+  "tiktoken",
+  "tqdm",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+

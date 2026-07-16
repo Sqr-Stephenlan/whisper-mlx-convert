@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "required_source_files": [
+    "model.safetensors",
+    "config.json",
+    "generation_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    "merges.txt",
+    "vocab.json",
+    "normalizer.json",
+    "preprocessor_config.json"
+  ],
+  "source_config": {
+    "architectures.0": "WhisperForConditionalGeneration",
+    "model_type": "whisper",
+    "d_model": 1280,
+    "encoder_layers": 32,
+    "decoder_layers": 32,
+    "encoder_attention_heads": 20,
+    "decoder_attention_heads": 20,
+    "vocab_size": 51865,
+    "num_mel_bins": 80,
+    "max_source_positions": 1500,
+    "max_target_positions": 448,
+    "torch_dtype": "bfloat16"
+  },
+  "mlx_config": {
+    "model_type": "whisper",
+    "n_audio_state": 1280,
+    "n_audio_layer": 32,
+    "n_text_layer": 32,
+    "n_audio_head": 20,
+    "n_text_head": 20,
+    "n_vocab": 51865,
+    "n_mels": 80
+  }
+}
+

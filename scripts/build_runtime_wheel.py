@@ -19,6 +19,8 @@ from convert_fp16 import verify_converter
 
 LOCK = load_json(ROOT / "config/source-lock.json")
 PACKAGE_ROOT = ROOT / "packages/mlx-whisper-runtime-local"
+OVERLAY_ROOT = PACKAGE_ROOT / "overlay/mlx_whisper"
+FALLBACK_DIAGNOSTICS_PATCH = PACKAGE_ROOT / "patches/0001-fallback-diagnostics.patch"
 STAGING_ROOT = locked_path("build/runtime-wheel-src")
 DIST_ROOT = locked_path("dist")
 RUNTIME_MODULES = (
@@ -32,14 +34,16 @@ RUNTIME_MODULES = (
     "transcribe.py",
     "whisper.py",
 )
+RUNTIME_OVERLAY_MODULES = ("_fallback_policy.py",)
 RUNTIME_ASSETS = (
     "gpt2.tiktoken",
     "mel_filters.npz",
     "multilingual.tiktoken",
 )
 RUNTIME_DISTRIBUTION = "mlx-whisper-runtime-local"
-RUNTIME_VERSION = "0.4.3+runtime.1"
-WHEEL_NAME = "mlx_whisper_runtime_local-0.4.3+runtime.1-py3-none-any.whl"
+RUNTIME_VERSION = "0.4.3+runtime.4"
+WHEEL_NAME = "mlx_whisper_runtime_local-0.4.3+runtime.4-py3-none-any.whl"
+RUNTIME_PATCH_SHA256 = sha256_file(FALLBACK_DIAGNOSTICS_PATCH)
 RUNTIME_PYTHON_REQUIRES = ">=3.10,<3.12"
 REQUIRED_DEPENDENCIES = {
     "huggingface-hub",
@@ -92,6 +96,38 @@ def prepare_staging() -> Path:
             raise FileNotFoundError(f"Missing pinned runtime asset: {source}")
         shutil.copy2(source, assets_destination / name)
 
+    for name in RUNTIME_OVERLAY_MODULES:
+        source = OVERLAY_ROOT / name
+        if not source.is_file():
+            raise FileNotFoundError(f"Missing local runtime overlay: {source}")
+        shutil.copy2(source, package_destination / name)
+
+    patch_directory = STAGING_ROOT.relative_to(ROOT).as_posix()
+    subprocess.run(
+        [
+            "git",
+            "apply",
+            "--check",
+            f"--directory={patch_directory}",
+            str(FALLBACK_DIAGNOSTICS_PATCH),
+        ],
+        check=True,
+        cwd=ROOT,
+    )
+    subprocess.run(
+        [
+            "git",
+            "apply",
+            f"--directory={patch_directory}",
+            str(FALLBACK_DIAGNOSTICS_PATCH),
+        ],
+        check=True,
+        cwd=ROOT,
+    )
+    staged_transcribe = package_destination / "transcribe.py"
+    if "runtime_diagnostics" not in staged_transcribe.read_text(encoding="utf-8"):
+        raise ValueError("Fallback diagnostics patch did not modify runtime staging")
+
     for name in ("pyproject.toml", "README.md"):
         shutil.copy2(PACKAGE_ROOT / name, STAGING_ROOT / name)
     shutil.copy2(converter_root / "LICENSE", STAGING_ROOT / "LICENSE")
@@ -103,6 +139,7 @@ def prepare_staging() -> Path:
         f'UPSTREAM_VERSION = "{expected_upstream_version}"\n'
         f'RUNTIME_DISTRIBUTION = "{RUNTIME_DISTRIBUTION}"\n'
         f'RUNTIME_VERSION = "{RUNTIME_VERSION}"\n'
+        f'RUNTIME_PATCH_SHA256 = "{RUNTIME_PATCH_SHA256}"\n'
     )
     atomic_write_text(package_destination / "_runtime_provenance.py", provenance_source)
 
@@ -110,6 +147,7 @@ def prepare_staging() -> Path:
     init_text = init_path.read_text(encoding="utf-8")
     init_text += (
         "\nfrom ._runtime_provenance import (\n"
+        "    RUNTIME_PATCH_SHA256 as __runtime_patch_sha256__,\n"
         "    RUNTIME_VERSION as __runtime_version__,\n"
         "    UPSTREAM_REPOSITORY as __upstream_repository__,\n"
         "    UPSTREAM_REVISION as __upstream_revision__,\n"
@@ -145,12 +183,23 @@ def inspect_wheel(wheel_path: Path) -> dict[str, Any]:
 
         required_paths = {
             *(f"mlx_whisper/{name}" for name in RUNTIME_MODULES),
+            *(f"mlx_whisper/{name}" for name in RUNTIME_OVERLAY_MODULES),
             "mlx_whisper/_runtime_provenance.py",
             *(f"mlx_whisper/assets/{name}" for name in RUNTIME_ASSETS),
         }
         missing_paths = sorted(required_paths - set(names))
         if missing_paths:
             raise ValueError(f"Runtime wheel is missing required files: {missing_paths}")
+
+        provenance_text = archive.read("mlx_whisper/_runtime_provenance.py").decode("utf-8")
+        expected_patch_provenance = f'RUNTIME_PATCH_SHA256 = "{RUNTIME_PATCH_SHA256}"'
+        if expected_patch_provenance not in provenance_text:
+            raise ValueError("Runtime wheel provenance is missing the local patch SHA-256")
+        transcribe_text = archive.read("mlx_whisper/transcribe.py").decode("utf-8")
+        if "runtime_diagnostics" not in transcribe_text:
+            raise ValueError("Runtime wheel transcribe module is missing fallback diagnostics")
+        if "bound_timestamp_tokens" not in transcribe_text:
+            raise ValueError("Runtime wheel is missing partial-window timestamp token bounds")
 
         metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
         if len(metadata_names) != 1:
@@ -188,13 +237,14 @@ def inspect_wheel(wheel_path: Path) -> dict[str, Any]:
         "version": RUNTIME_VERSION,
         "requires_python": RUNTIME_PYTHON_REQUIRES,
         "dependencies": sorted(dependency_names),
-        "required_modules": list(RUNTIME_MODULES),
+        "required_modules": [*RUNTIME_MODULES, *RUNTIME_OVERLAY_MODULES],
         "required_assets": list(RUNTIME_ASSETS),
         "forbidden_files": [],
         "license_files": license_paths,
         "upstream_repository": LOCK["converter"]["repo"],
         "upstream_revision": LOCK["converter"]["revision"],
         "upstream_version": LOCK["runtime"]["mlx_whisper_version"],
+        "runtime_patch_sha256": RUNTIME_PATCH_SHA256,
     }
 
 

@@ -1,0 +1,414 @@
+diff --git a/src/mlx_whisper/transcribe.py b/src/mlx_whisper/transcribe.py
+--- a/src/mlx_whisper/transcribe.py
++++ b/src/mlx_whisper/transcribe.py
+@@ -8,6 +8,13 @@ import mlx.core as mx
+ import numpy as np
+ import tqdm
+
++from ._fallback_policy import (
++    bound_timestamp_tokens,
++    clamp_timestamp_bounds,
++    finalize_seek,
++    make_attempt_diagnostics,
++    summarize_attempts,
++)
+ from .audio import (
+     FRAMES_PER_SECOND,
+     HOP_LENGTH,
+@@ -75,6 +82,8 @@ def transcribe(
+     append_punctuations: str = "\"'.。,，!！?？:：”)]}、",
+     clip_timestamps: Union[str, List[float]] = "0",
+     hallucination_silence_threshold: Optional[float] = None,
++    sampling_seed: int = 0,
++    diagnostic_details: bool = False,
+     **decode_options,
+ ):
+     """
+@@ -143,6 +152,12 @@ def transcribe(
+     the spoken language ("language"), which is detected when `decode_options["language"]` is None.
+     """
+
++    if isinstance(sampling_seed, bool) or not isinstance(sampling_seed, int):
++        raise ValueError("sampling_seed must be an integer")
++    if not 0 <= sampling_seed <= 2**32 - 1:
++        raise ValueError("sampling_seed must be between 0 and 2**32 - 1")
++    mx.random.seed(sampling_seed)
++
+     dtype = mx.float16 if decode_options.get("fp16", True) else mx.float32
+     model = ModelHolder.get_model(path_or_hf_repo, dtype)
+
+@@ -204,11 +219,19 @@ def transcribe(
+     if word_timestamps and task == "translate":
+         warnings.warn("Word-level timestamps on translations may not be reliable.")
+
+-    def decode_with_fallback(segment: mx.array) -> DecodingResult:
++    def decode_with_fallback(
++        segment: mx.array,
++        *,
++        content_frames: int,
++        input_stride: int,
++    ) -> Tuple[DecodingResult, dict, list[int], dict[str, int]]:
+         temperatures = (
+             [temperature] if isinstance(temperature, (int, float)) else temperature
+         )
+         decode_result = None
++        attempts = []
++        bounded_tokens: list[int] = []
++        timestamp_token_boundary: dict[str, int] = {}
+
+         for t in temperatures:
+             kwargs = {**decode_options}
+@@ -223,26 +246,36 @@ def transcribe(
+             options = DecodingOptions(**kwargs, temperature=t)
+             decode_result = model.decode(segment, options)
++            bounded_tokens, timestamp_token_boundary = bound_timestamp_tokens(
++                decode_result.tokens,
++                timestamp_begin=tokenizer.timestamp_begin,
++                content_frames=content_frames,
++                input_stride=input_stride,
++            )
+
+-            needs_fallback = False
+-            if (
+-                compression_ratio_threshold is not None
+-                and decode_result.compression_ratio > compression_ratio_threshold
+-            ):
+-                needs_fallback = True  # too repetitive
+-            if (
+-                logprob_threshold is not None
+-                and decode_result.avg_logprob < logprob_threshold
+-            ):
+-                needs_fallback = True  # average log probability is too low
+-            if (
+-                no_speech_threshold is not None
+-                and decode_result.no_speech_prob > no_speech_threshold
+-            ):
+-                needs_fallback = False  # silence
+-            if not needs_fallback:
++            attempt = make_attempt_diagnostics(
++                temperature=t,
++                compression_ratio=decode_result.compression_ratio,
++                avg_logprob=decode_result.avg_logprob,
++                no_speech_prob=decode_result.no_speech_prob,
++                compression_ratio_threshold=compression_ratio_threshold,
++                logprob_threshold=logprob_threshold,
++                no_speech_threshold=no_speech_threshold,
++                text=decode_result.text,
++                tokens=bounded_tokens,
++                timestamp_begin=tokenizer.timestamp_begin,
++                include_details=diagnostic_details,
++            )
++            attempts.append(attempt)
++            if attempt["accepted"]:
+                 break
+
+-        return decode_result
++        assert decode_result is not None
++        return (
++            decode_result,
++            summarize_attempts(attempts),
++            bounded_tokens,
++            timestamp_token_boundary,
++        )
+
+     clip_idx = 0
+     seek = seek_clips[clip_idx][0]
+@@ -252,6 +285,10 @@ def transcribe(
+     )  # time per output token: 0.02 (seconds)
+     all_tokens = []
+     all_segments = []
++    runtime_windows = []
++    active_window_start = 0.0
++    active_window_end = 0.0
++    active_timestamp_safety: dict[str, float | int] = {}
+     prompt_reset_since = 0
+
+     if initial_prompt is not None:
+@@ -263,6 +300,21 @@ def transcribe(
+     def new_segment(
+         *, start: float, end: float, tokens: mx.array, result: DecodingResult
+     ):
++        start, end, timestamp_safety = clamp_timestamp_bounds(
++            start=start,
++            end=end,
++            window_start=active_window_start,
++            window_end=active_window_end,
++        )
++        for name, value in timestamp_safety.items():
++            if name.endswith("_seconds"):
++                active_timestamp_safety[name] = max(
++                    float(active_timestamp_safety.get(name, 0.0)), float(value)
++                )
++            else:
++                active_timestamp_safety[name] = int(
++                    active_timestamp_safety.get(name, 0)
++                ) + int(value)
+         tokens = tokens.tolist()
+         text_tokens = [token for token in tokens if token < tokenizer.eot]
+         return {
+@@ -277,6 +329,40 @@ def transcribe(
+             "no_speech_prob": result.no_speech_prob,
+         }
+
++    def finish_runtime_window(
++        window: dict,
++        *,
++        seek_before: int,
++        proposed_seek: int,
++        clip_end: int,
++        branch: str,
++    ) -> int:
++        seek_after, forced_progress, seek_clamped = finalize_seek(
++            seek_before=seek_before,
++            proposed_seek=proposed_seek,
++            clip_end=clip_end,
++            content_frames=content_frames,
++        )
++        window.update(active_timestamp_safety)
++        for name in (
++            "timestamp_adjustment_count",
++            "timestamp_violation_count",
++            "timestamp_nonfinite_count",
++            "timestamp_negative_count",
++            "timestamp_reversed_count",
++        ):
++            window.setdefault(name, 0)
++        for name in ("timestamp_overrun_seconds", "timestamp_underrun_seconds"):
++            window.setdefault(name, 0.0)
++        window.update(
++            seek_after=seek_after,
++            seek_update_branch=branch,
++            seek_forced_progress=forced_progress,
++            seek_clamped=seek_clamped,
++        )
++        runtime_windows.append(window)
++        return seek_after
++
+     # show the progress bar when verbose is False (if True, transcribed text will be printed)
+     with tqdm.tqdm(
+         total=content_frames, unit="frames", disable=verbose is not False
+@@ -284,17 +370,57 @@ def transcribe(
+         last_speech_timestamp = 0.0
+         for seek_clip_start, seek_clip_end in seek_clips:
++            seek = max(seek, seek_clip_start)
+             while seek < seek_clip_end:
++                seek_before = seek
++                previous_seek = seek_before
+                 time_offset = float(seek * HOP_LENGTH / SAMPLE_RATE)
+-                window_end_time = float((seek + N_FRAMES) * HOP_LENGTH / SAMPLE_RATE)
+                 segment_size = min(
+                     N_FRAMES, content_frames - seek, seek_clip_end - seek
+                 )
++                active_window_start = time_offset
++                active_window_end = float(
++                    min(content_frames, seek_clip_end, seek + segment_size)
++                    * HOP_LENGTH
++                    / SAMPLE_RATE
++                )
++                active_timestamp_safety = {}
++                window_end_time = active_window_end
+                 mel_segment = mel[seek : seek + segment_size]
+                 segment_duration = segment_size * HOP_LENGTH / SAMPLE_RATE
+                 mel_segment = pad_or_trim(mel_segment, N_FRAMES, axis=-2).astype(dtype)
+
+                 decode_options["prompt"] = all_tokens[prompt_reset_since:]
+-                result: DecodingResult = decode_with_fallback(mel_segment)
++                (
++                    result,
++                    fallback_diagnostics,
++                    bounded_tokens,
++                    timestamp_token_boundary,
++                ) = decode_with_fallback(
++                    mel_segment,
++                    content_frames=segment_size,
++                    input_stride=input_stride,
++                )
++                active_timestamp_safety = {
++                    "timestamp_adjustment_count": timestamp_token_boundary[
++                        "timestamp_token_clamp_count"
++                    ],
++                    **timestamp_token_boundary,
++                }
++                runtime_window = {
++                    "seek": seek_before,
++                    "seek_before": seek_before,
++                    "seek_clip_start": seek_clip_start,
++                    "seek_clip_end": seek_clip_end,
++                    "clip_start": seek_clip_start,
++                    "clip_end": seek_clip_end,
++                    "total_content_frames": content_frames,
++                    "remaining_content_frames": max(0, content_frames - seek_before),
++                    "content_frames": segment_size,
++                    "padding_frames": N_FRAMES - segment_size,
++                    "segment_size": segment_size,
++                    "segment_duration": float(segment_duration),
++                    **fallback_diagnostics,
++                }
+
+-                tokens = np.array(result.tokens)
++                tokens = np.array(bounded_tokens)
+
+@@ -309,12 +435,15 @@ def transcribe(
+                         should_skip = False
+
+                     if should_skip:
+-                        seek += (
+-                            segment_size  # fast-forward to the next segment boundary
++                        seek = finish_runtime_window(
++                            runtime_window,
++                            seek_before=seek_before,
++                            proposed_seek=seek_before + segment_size,
++                            clip_end=seek_clip_end,
++                            branch="no_speech_segment_boundary",
+                         )
++                        pbar.update(seek - previous_seek)
+                         continue
+-
+-                previous_seek = seek
+                 current_segments = []
+
+                 # anomalous words are very long/short/improbable
+@@ -382,12 +511,14 @@ def transcribe(
+                     if single_timestamp_ending:
+                         # single timestamp at the end means no speech after the last timestamp.
+                         seek += segment_size
++                        seek_update_branch = "single_timestamp_segment_boundary"
+                     else:
+                         # otherwise, ignore the unfinished segment and seek to the last timestamp
+                         last_timestamp_pos = (
+                             tokens[last_slice - 1].item() - tokenizer.timestamp_begin
+                         )
+                         seek += last_timestamp_pos * input_stride
++                        seek_update_branch = "consecutive_timestamp"
+                 else:
+                     duration = segment_duration
+                     timestamps = tokens[timestamp_tokens.nonzero()[0]]
+@@ -410,6 +541,7 @@ def transcribe(
+                         )
+                     )
+                     seek += segment_size
++                    seek_update_branch = "segment_boundary"
+
+                 if word_timestamps:
+                     add_word_timestamps(
+@@ -427,6 +559,7 @@ def transcribe(
+                         last_word_end = _get_end(current_segments)
+                         if last_word_end is not None and last_word_end > time_offset:
+                             seek = round(last_word_end * FRAMES_PER_SECOND)
++                            seek_update_branch = "word_timestamp"
+
+                     # skip silence before possible hallucinations
+                     if hallucination_silence_threshold is not None:
+@@ -440,8 +573,10 @@ def transcribe(
+                                 remaining_duration = window_end_time - last_word_end
+                                 if remaining_duration > threshold:
+                                     seek = round(last_word_end * FRAMES_PER_SECOND)
++                                    seek_update_branch = "hallucination_last_word"
+                                 else:
+                                     seek = previous_seek + segment_size
++                                    seek_update_branch = "hallucination_segment_boundary"
+
+                         # if first segment might be a hallucination, skip leading silence
+                         first_segment = next_words_segment(current_segments)
+@@ -451,6 +586,14 @@ def transcribe(
+                             gap = first_segment["start"] - time_offset
+                             if gap > threshold:
+                                 seek = previous_seek + round(gap * FRAMES_PER_SECOND)
++                                seek = finish_runtime_window(
++                                    runtime_window,
++                                    seek_before=seek_before,
++                                    proposed_seek=seek,
++                                    clip_end=seek_clip_end,
++                                    branch="hallucination_leading_gap",
++                                )
++                                pbar.update(seek - previous_seek)
+                                 continue
+
+                         # skip silence before any possible hallucination that is surrounded
+@@ -483,8 +626,10 @@ def transcribe(
+                                         max(time_offset + 1, segment["start"])
+                                         * FRAMES_PER_SECOND
+                                     )
++                                    seek_update_branch = "hallucination_segment"
+                                     if content_duration - segment["end"] < threshold:
+                                         seek = content_frames
++                                        seek_update_branch = "hallucination_content_end"
+                                     current_segments[si:] = []
+                                     break
+                             hal_last_end = segment["end"]
+@@ -493,6 +638,26 @@ def transcribe(
+                     if last_word_end is not None:
+                         last_speech_timestamp = last_word_end
+
++                for segment in current_segments:
++                    safe_start, safe_end, timestamp_safety = clamp_timestamp_bounds(
++                        start=float(segment["start"]),
++                        end=float(segment["end"]),
++                        window_start=active_window_start,
++                        window_end=active_window_end,
++                    )
++                    segment["start"] = safe_start
++                    segment["end"] = safe_end
++                    for name, value in timestamp_safety.items():
++                        if name.endswith("_seconds"):
++                            active_timestamp_safety[name] = max(
++                                float(active_timestamp_safety.get(name, 0.0)),
++                                float(value),
++                            )
++                        else:
++                            active_timestamp_safety[name] = int(
++                                active_timestamp_safety.get(name, 0)
++                            ) + int(value)
++
+                 if verbose:
+                     for segment in current_segments:
+                         start, end, text = (
+@@ -534,10 +699,47 @@ def transcribe(
+                     prompt_reset_since = len(all_tokens)
+
+                 # update progress bar
+-                pbar.update(min(content_frames, seek) - previous_seek)
++                seek = finish_runtime_window(
++                    runtime_window,
++                    seek_before=seek_before,
++                    proposed_seek=seek,
++                    clip_end=seek_clip_end,
++                    branch=seek_update_branch,
++                )
++                pbar.update(seek - previous_seek)
+
+     return dict(
+         text=tokenizer.decode(all_tokens[len(initial_prompt_tokens) :]),
+         segments=all_segments,
+         language=language,
++        runtime_diagnostics={
++            "schema_version": 2,
++            "sampling_seed": sampling_seed,
++            "sampling_seed_reset": True,
++            "diagnostic_details": diagnostic_details,
++            "total_content_frames": content_frames,
++            "fallback_exhausted": any(
++                window["fallback_exhausted"] for window in runtime_windows
++            ),
++            "timestamp_adjustment_count": sum(
++                int(window["timestamp_adjustment_count"])
++                for window in runtime_windows
++            ),
++            "timestamp_token_clamp_count": sum(
++                int(window["timestamp_token_clamp_count"])
++                for window in runtime_windows
++            ),
++            "timestamp_violation_count": sum(
++                int(window["timestamp_violation_count"])
++                for window in runtime_windows
++            ),
++            "timestamp_overrun_seconds": max(
++                (
++                    float(window["timestamp_overrun_seconds"])
++                    for window in runtime_windows
++                ),
++                default=0.0,
++            ),
++            "windows": runtime_windows,
++        },
+     )

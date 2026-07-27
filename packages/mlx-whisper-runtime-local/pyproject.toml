@@ -1,6 +1,6 @@
 [project]
 name = "mlx-whisper-runtime-local"
-version = "0.4.3+runtime.1"
+version = "0.4.3+runtime.4"
 description = "Locally packaged, PyTorch-free MLX Whisper runtime"
 readme = "README.md"
 requires-python = ">=3.10,<3.12"

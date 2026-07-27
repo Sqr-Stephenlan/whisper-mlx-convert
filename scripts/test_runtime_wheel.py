@@ -12,6 +12,7 @@ from typing import Any
 
 from build_runtime_wheel import (
     RUNTIME_DISTRIBUTION,
+    RUNTIME_PATCH_SHA256,
     RUNTIME_VERSION,
     WHEEL_NAME,
     inspect_wheel,
@@ -109,15 +110,19 @@ def main() -> int:
         import mlx.core as mx
         import mlx_whisper
 
-        audio_path, model_path, distribution, runtime_version = sys.argv[1:]
+        audio_path, model_path, distribution, runtime_version, patch_sha256 = sys.argv[1:]
         if importlib.util.find_spec("torch") is not None:
             raise RuntimeError("torch is installed in the clean runtime environment")
         if importlib.metadata.version(distribution) != runtime_version:
             raise RuntimeError("runtime distribution version mismatch")
         if mlx_whisper.__runtime_version__ != runtime_version:
             raise RuntimeError("runtime module provenance version mismatch")
+        if mlx_whisper.__runtime_patch_sha256__ != patch_sha256:
+            raise RuntimeError("runtime module patch provenance mismatch")
         if mlx_whisper.__upstream_revision__ != "796f5b53cab69a3d48a44233ce21aae889e94a08":
             raise RuntimeError("runtime module upstream revision mismatch")
+        if mlx_whisper.__version__ != "0.4.3":
+            raise RuntimeError("upstream mlx_whisper version changed")
         device = str(mx.default_device())
         if "gpu" not in device.lower():
             raise RuntimeError(f"MLX default device is not GPU: {device}")
@@ -137,11 +142,64 @@ def main() -> int:
         segments = result.get("segments", [])
         if not text or not segments:
             raise RuntimeError("clean runtime inference returned empty output")
+        diagnostics = result.get("runtime_diagnostics")
+        if not isinstance(diagnostics, dict) or diagnostics.get("schema_version") != 2:
+            raise RuntimeError("runtime diagnostics schema mismatch")
+        if diagnostics.get("sampling_seed") != 0 or diagnostics.get("sampling_seed_reset") is not True:
+            raise RuntimeError("runtime sampling seed evidence mismatch")
+        windows = diagnostics.get("windows")
+        if not isinstance(windows, list) or not windows:
+            raise RuntimeError("runtime diagnostics windows are empty")
+        fallback_exhausted = diagnostics.get("fallback_exhausted")
+        if not isinstance(fallback_exhausted, bool):
+            raise RuntimeError("runtime fallback_exhausted must be a boolean")
+        stable_reasons = {"compression_ratio", "logprob", "no_speech_override"}
+        attempt_count = 0
+        exhausted_window_count = 0
+        for window in windows:
+            attempts = window.get("attempts")
+            if not isinstance(attempts, list) or not attempts:
+                raise RuntimeError("runtime diagnostics attempts are empty")
+            attempt_count += len(attempts)
+            window_exhausted = window.get("fallback_exhausted")
+            if not isinstance(window_exhausted, bool):
+                raise RuntimeError("runtime window fallback_exhausted must be a boolean")
+            required_window_fields = {
+                "seek_before", "seek_after", "seek_clip_start", "seek_clip_end",
+                "content_frames", "remaining_content_frames", "padding_frames",
+                "timestamp_adjustment_count", "timestamp_violation_count",
+                "timestamp_token_clamp_count", "timestamp_token_max_position",
+            }
+            if not required_window_fields <= set(window):
+                raise RuntimeError("runtime window evidence is incomplete")
+            if window["seek_after"] <= window["seek_before"]:
+                raise RuntimeError("runtime seek did not make strict progress")
+            if window["content_frames"] + window["padding_frames"] != 3000:
+                raise RuntimeError("runtime content/padding frame accounting mismatch")
+            accepted = [attempt for attempt in attempts if attempt.get("accepted") is True]
+            final_reasons = window.get("final_failure_reasons")
+            if not isinstance(final_reasons, list) or not set(final_reasons) <= stable_reasons:
+                raise RuntimeError("runtime final failure reasons are invalid")
+            if window_exhausted:
+                exhausted_window_count += 1
+                if accepted or not final_reasons:
+                    raise RuntimeError(
+                        "exhausted runtime window must have no accepted attempt and a failure reason"
+                    )
+            elif len(accepted) != 1:
+                raise RuntimeError("non-exhausted runtime window must have one accepted attempt")
+            for attempt in attempts:
+                reasons = attempt.get("failure_reasons")
+                if not isinstance(reasons, list) or not set(reasons) <= stable_reasons:
+                    raise RuntimeError("runtime diagnostics failure reasons are invalid")
+        if fallback_exhausted != (exhausted_window_count > 0):
+            raise RuntimeError("runtime fallback_exhausted summary does not match its windows")
         peak_memory = getattr(mx, "get_peak_memory", lambda: None)()
         print(json.dumps({
             "distribution_version": importlib.metadata.version(distribution),
             "upstream_version": mlx_whisper.__version__,
             "runtime_version": mlx_whisper.__runtime_version__,
+            "runtime_patch_sha256": mlx_whisper.__runtime_patch_sha256__,
             "upstream_repository": mlx_whisper.__upstream_repository__,
             "upstream_revision": mlx_whisper.__upstream_revision__,
             "torch_installed": importlib.util.find_spec("torch") is not None,
@@ -150,6 +208,10 @@ def main() -> int:
             "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "text_characters": len(text),
             "segment_count": len(segments),
+            "diagnostic_window_count": len(windows),
+            "diagnostic_attempt_count": attempt_count,
+            "fallback_exhausted": fallback_exhausted,
+            "fallback_exhausted_window_count": exhausted_window_count,
             "language": result.get("language"),
             "peak_memory_bytes": int(peak_memory) if peak_memory is not None else None,
         }, ensure_ascii=False))
@@ -158,19 +220,27 @@ def main() -> int:
     environment = os.environ.copy()
     environment["HF_HUB_OFFLINE"] = "1"
     environment["TRANSFORMERS_OFFLINE"] = "1"
-    probe = run(
-        [
-            str(test_python),
-            "-c",
-            runtime_probe,
-            str(DEFAULT_AUDIO),
-            str(model_path),
-            RUNTIME_DISTRIBUTION,
-            RUNTIME_VERSION,
-        ],
-        environment=environment,
-        capture=True,
-    )
+    try:
+        probe = run(
+            [
+                str(test_python),
+                "-c",
+                runtime_probe,
+                str(DEFAULT_AUDIO),
+                str(model_path),
+                RUNTIME_DISTRIBUTION,
+                RUNTIME_VERSION,
+                RUNTIME_PATCH_SHA256,
+            ],
+            environment=environment,
+            capture=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            "Clean runtime probe failed:\n"
+            f"stdout:\n{exc.stdout.strip()}\n"
+            f"stderr:\n{exc.stderr.strip()}"
+        ) from exc
     runtime_result = json.loads(probe.stdout.strip().splitlines()[-1])
     installed_packages = json.loads(package_list.stdout)
     installed_names = {
